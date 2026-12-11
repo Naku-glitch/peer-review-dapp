@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Peer Review DApp</title>
+  <script src="https://cdn.jsdelivr.net/npm/ethers@6.14.0/dist/ethers.umd.min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 800px; margin: 30px auto; padding: 0 16px; color: #222; }
+    h1, h2 { color: #1a2b5c; }
+    .card { border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin-bottom: 20px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border-bottom: 1px solid #eee; padding: 8px; text-align: left; }
+    th { background: #f0f4fa; }
+    button { background: #2563eb; color: #fff; border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer; }
+    button:disabled { background: #999; cursor: not-allowed; }
+    select { padding: 8px; margin: 4px 8px 4px 0; }
+    .status { margin-top: 12px; word-break: break-all; }
+    .small { font-size: 13px; color: #555; word-break: break-all; }
+    .error { color: #b91c1c; }
+    .ok { color: #15803d; }
+  </style>
+</head>
+<body>
+
+  <h1>Bảng xếp hạng dự án</h1>
+  <p class="small">Hợp đồng: <span id="contractAddr"></span></p>
+
+  <div class="card">
+    <button id="connectBtn">Kết nối MetaMask</button>
+    <p>Ví đang kết nối: <span id="account">Chưa kết nối</span></p>
+    <p id="status" class="status"></p>
+  </div>
+
+  <div class="card">
+    <h2>Bảng xếp hạng</h2>
+    <button id="refreshBtn">Tải lại</button>
+    <table>
+      <thead>
+        <tr><th>Hạng</th><th>Tên dự án</th><th>Tổng lượt đánh giá</th><th>Điểm trung bình</th></tr>
+      </thead>
+      <tbody id="ranking"><tr><td colspan="4">Đang tải...</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Gửi đánh giá</h2>
+    <form id="rateForm">
+      <label>Dự án: </label>
+      <select id="projectSelect"></select>
+      <label>Điểm (1-10): </label>
+      <select id="scoreSelect"></select>
+      <br><br>
+      <button type="submit" id="rateBtn">Gửi đánh giá</button>
+    </form>
+  </div>
+
+  <script>
+    // ===== CẤU HÌNH =====
+    const CONTRACT_ADDRESS = "0xEa562CbE2c723bf9Bf9D884ade0fe5bfde3e9228";
+    const ABI = [
+      { "inputs": [{ "internalType": "string", "name": "_name", "type": "string" }], "name": "addProject", "outputs": [], "stateMutability": "nonpayable", "type": "function" },
+      { "inputs": [], "stateMutability": "nonpayable", "type": "constructor" },
+      { "anonymous": false, "inputs": [
+          { "indexed": true, "internalType": "uint256", "name": "projectId", "type": "uint256" },
+          { "indexed": false, "internalType": "string", "name": "name", "type": "string" }
+        ], "name": "ProjectAdded", "type": "event" },
+      { "anonymous": false, "inputs": [
+          { "indexed": true, "internalType": "uint256", "name": "projectId", "type": "uint256" },
+          { "indexed": true, "internalType": "address", "name": "rater", "type": "address" },
+          { "indexed": false, "internalType": "uint8", "name": "score", "type": "uint8" }
+        ], "name": "ProjectRated", "type": "event" },
+      { "inputs": [
+          { "internalType": "uint256", "name": "_projectId", "type": "uint256" },
+          { "internalType": "uint8", "name": "_score", "type": "uint8" }
+        ], "name": "rateProject", "outputs": [], "stateMutability": "nonpayable", "type": "function" },
+      { "inputs": [{ "internalType": "uint256", "name": "_projectId", "type": "uint256" }], "name": "getAverageScore", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+      { "inputs": [], "name": "getProjectCount", "outputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "stateMutability": "view", "type": "function" },
+      { "inputs": [
+          { "internalType": "address", "name": "", "type": "address" },
+          { "internalType": "uint256", "name": "", "type": "uint256" }
+        ], "name": "hasRated", "outputs": [{ "internalType": "bool", "name": "", "type": "bool" }], "stateMutability": "view", "type": "function" },
+      { "inputs": [], "name": "owner", "outputs": [{ "internalType": "address", "name": "", "type": "address" }], "stateMutability": "view", "type": "function" },
+      { "inputs": [{ "internalType": "uint256", "name": "", "type": "uint256" }], "name": "projects", "outputs": [
+          { "internalType": "string", "name": "name", "type": "string" },
+          { "internalType": "uint256", "name": "totalScore", "type": "uint256" },
+          { "internalType": "uint256", "name": "voteCount", "type": "uint256" }
+        ], "stateMutability": "view", "type": "function" }
+    ];
+
+    const SEPOLIA_HEX = "0xaa36a7";
+    const READ_RPC = "https://ethereum-sepolia-rpc.publicnode.com";
+
+    // ===== KHỞI TẠO =====
+    const readProvider = new ethers.JsonRpcProvider(READ_RPC);
+    const readContract = new ethers.Contract(CONTRACT_ADDRESS, ABI, readProvider);
+
+    let writeContract = null;
+
+    const el = {
+      addr: document.getElementById("contractAddr"),
+      connectBtn: document.getElementById("connectBtn"),
+      refreshBtn: document.getElementById("refreshBtn"),
+      account: document.getElementById("account"),
+      status: document.getElementById("status"),
+      ranking: document.getElementById("ranking"),
+      projectSelect: document.getElementById("projectSelect"),
+      scoreSelect: document.getElementById("scoreSelect"),
+      rateForm: document.getElementById("rateForm"),
+      rateBtn: document.getElementById("rateBtn"),
+    };
+
+    el.addr.textContent = CONTRACT_ADDRESS;
+
+    for (let s = 1; s <= 10; s++) {
+      el.scoreSelect.add(new Option(s, s));
+    }
+
+    function setStatus(msg, isError = false) {
+      el.status.textContent = msg;
+      el.status.className = "status " + (isError ? "error" : "ok");
+    }
+
+    // ===== ĐỌC DỮ LIỆU (không cần ví) =====
+    async function loadProjects() {
+      try {
+        el.ranking.innerHTML = '<tr><td colspan="4">Đang tải...</td></tr>';
+        const count = Number(await readContract.getProjectCount());
+
+        const rows = [];
+        for (let i = 0; i < count; i++) {
+          const p = await readContract.projects(i);
+          const votes = Number(p.voteCount);
+          const total = Number(p.totalScore);
+          rows.push({
+            id: i,
+            name: p.name,
+            votes,
+            avg: votes > 0 ? total / votes : null,
+          });
+        }
+
+        // Sắp xếp giảm dần theo điểm TB, dự án chưa có lượt chấm xuống cuối
+        rows.sort((a, b) => {
+          if (a.avg === null && b.avg === null) return a.id - b.id;
+          if (a.avg === null) return 1;
+          if (b.avg === null) return -1;
+          return b.avg - a.avg;
+        });
+
+        renderRanking(rows);
+        renderSelect(rows);
+      } catch (err) {
+        el.ranking.innerHTML = '<tr><td colspan="4">Không tải được dữ liệu</td></tr>';
+        setStatus("Lỗi tải dữ liệu: " + (err.shortMessage || err.message), true);
+      }
+    }
+
+    function renderRanking(rows) {
+      el.ranking.innerHTML = "";
+      if (rows.length === 0) {
+        el.ranking.innerHTML = '<tr><td colspan="4">Chưa có dự án nào</td></tr>';
+        return;
+      }
+      rows.forEach((r, idx) => {
+        const tr = document.createElement("tr");
+        [
+          idx + 1,
+          r.name,
+          r.votes,
+          r.avg === null ? "Chưa có" : r.avg.toFixed(2),
+        ].forEach((value) => {
+          const td = document.createElement("td");
+          td.textContent = value; // textContent để tránh chèn HTML từ tên dự án
+          tr.appendChild(td);
+        });
+        el.ranking.appendChild(tr);
+      });
+    }
+
+    function renderSelect(rows) {
+      const current = el.projectSelect.value;
+      el.projectSelect.innerHTML = "";
+      rows
+        .slice()
+        .sort((a, b) => a.id - b.id)
+        .forEach((r) => el.projectSelect.add(new Option(`${r.id}. ${r.name}`, r.id)));
+      if (current) el.projectSelect.value = current;
+    }
+
+    // ===== KẾT NỐI VÍ =====
+    async function switchToSepolia() {
+      const chainId = await window.ethereum.request({ method: "eth_chainId" });
+      if (chainId === SEPOLIA_HEX) return;
+      try {
+        await window.ethereum.request({
+          method: "wallet_switchEthereumChain",
+          params: [{ chainId: SEPOLIA_HEX }],
+        });
+      } catch (err) {
+        if (err.code === 4902) {
+          await window.ethereum.request({
+            method: "wallet_addEthereumChain",
+            params: [{
+              chainId: SEPOLIA_HEX,
+              chainName: "Sepolia",
+              nativeCurrency: { name: "SepoliaETH", symbol: "ETH", decimals: 18 },
+              rpcUrls: [READ_RPC],
+              blockExplorerUrls: ["https://sepolia.etherscan.io"],
+            }],
+          });
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    async function connectWallet() {
+      if (!window.ethereum) {
+        setStatus("Chưa có MetaMask. Hãy cài extension trước.", true);
+        return;
+      }
+      try {
+        await window.ethereum.request({ method: "eth_requestAccounts" });
+        await switchToSepolia();
+
+        const provider = new ethers.BrowserProvider(window.ethereum);
+        const signer = await provider.getSigner();
+        writeContract = new ethers.Contract(CONTRACT_ADDRESS, ABI, signer);
+
+        el.account.textContent = await signer.getAddress();
+        el.connectBtn.textContent = "Đã kết nối";
+        setStatus("Đã kết nối ví Sepolia.");
+      } catch (err) {
+        setStatus("Kết nối thất bại: " + (err.reason || err.shortMessage || err.message), true);
+      }
+    }
+
+    // ===== GỬI ĐÁNH GIÁ =====
+    async function rateProject(e) {
+      e.preventDefault();
+      if (!writeContract) {
+        setStatus("Hãy kết nối MetaMask trước.", true);
+        return;
+      }
+      try {
+        el.rateBtn.disabled = true;
+        const projectId = Number(el.projectSelect.value);
+        const score = Number(el.scoreSelect.value);
+
+        setStatus("Đang chờ bạn xác nhận trên MetaMask...");
+        const tx = await writeContract.rateProject(projectId, score);
+        setStatus("Đang xử lý giao dịch. Tx: " + tx.hash);
+        await tx.wait();
+        setStatus("Thành công! Tx: " + tx.hash);
+        await loadProjects();
+      } catch (err) {
+        setStatus("Lỗi: " + (err.reason || err.shortMessage || err.message), true);
+      } finally {
+        el.rateBtn.disabled = false;
+      }
+    }
+
+    // ===== SỰ KIỆN =====
+    el.connectBtn.addEventListener("click", connectWallet);
+    el.refreshBtn.addEventListener("click", loadProjects);
+    el.rateForm.addEventListener("submit", rateProject);
+
+    if (window.ethereum) {
+      // Đổi ví hoặc đổi mạng thì tải lại trang để tránh dùng sai ví
+      window.ethereum.on("accountsChanged", () => location.reload());
+      window.ethereum.on("chainChanged", () => location.reload());
+    }
+
+    // Tự tải bảng ngay khi mở trang, không cần ví
+    loadProjects();
+  </script>
+</body>
+</html>
